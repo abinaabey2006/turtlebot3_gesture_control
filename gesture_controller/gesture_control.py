@@ -1,9 +1,11 @@
+import sys
+sys.path.insert(0, '/home/sam/.local/lib/python3.10/site-packages')
+
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
 import cv2
 import mediapipe as mp
-
 
 class GestureController(Node):
     def __init__(self):
@@ -15,13 +17,30 @@ class GestureController(Node):
         self.hands = self.mp_hands.Hands(max_num_hands=1)
         self.mp_draw = mp.solutions.drawing_utils
 
-        # Camera setup
-        self.cap = cv2.VideoCapture(0)
+        # ==========================================
+        # NEW USB WEBCAM SETUP
+        # Here is where the "2" goes for /dev/video2
+        # ==========================================
+        TARGET_CAMERA_INDEX = 2 
+        
+        self.get_logger().info(f"Connecting to new USB webcam on index {TARGET_CAMERA_INDEX}...")
+        self.cap = cv2.VideoCapture(TARGET_CAMERA_INDEX)
+        
+        # Keep the MJPEG fix to prevent empty frames on Ubuntu
+        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+
+        if not self.cap.isOpened():
+            self.get_logger().error("Shutting down: Could not connect to the new webcam. Check the index number!")
+            sys.exit(1)
+
         self.timer = self.create_timer(0.1, self.detect_gesture)
 
     def detect_gesture(self):
         ret, frame = self.cap.read()
         if not ret:
+            self.get_logger().warn("Camera dropped a frame.")
             return
 
         frame = cv2.flip(frame, 1)
@@ -38,13 +57,13 @@ class GestureController(Node):
                 tip_ids = [4, 8, 12, 16, 20]
                 fingers_up = []
 
-                # Thumb: Check if thumb tip is to the left of the base
+                # Thumb check
                 if hand_landmarks.landmark[tip_ids[0]].x < hand_landmarks.landmark[tip_ids[0] - 2].x:
                     fingers_up.append(True)
                 else:
                     fingers_up.append(False)
 
-                # Other fingers: Check tip higher (y smaller) than pip joint
+                # Other fingers check
                 for i in range(1, 5):
                     if hand_landmarks.landmark[tip_ids[i]].y < hand_landmarks.landmark[tip_ids[i] - 2].y:
                         fingers_up.append(True)
@@ -53,7 +72,7 @@ class GestureController(Node):
 
                 total_fingers = fingers_up.count(True)
 
-                # === Gesture Mapping ===
+                # Gesture Mapping
                 if total_fingers == 0:
                     self.get_logger().info("✊ Fist detected → Moving forward")
                     cmd.linear.x = 0.3
@@ -70,31 +89,34 @@ class GestureController(Node):
                     self.get_logger().info("👈 Index Only → Turn left")
                     cmd.angular.z = 0.5
                 else:
-                    self.get_logger().info("✋ Unknown gesture → Stop")
                     cmd.linear.x = 0.0
                     cmd.angular.z = 0.0
 
         self.publisher_.publish(cmd)
 
-        # Show webcam feed
         cv2.imshow('Gesture Controller', frame)
         if cv2.waitKey(1) & 0xFF == ord('q'):
             rclpy.shutdown()
 
     def destroy_node(self):
-        self.cap.release()
+        if hasattr(self, 'cap') and self.cap is not None:
+            self.cap.release()
         cv2.destroyAllWindows()
         super().destroy_node()
-
 
 def main(args=None):
     rclpy.init(args=args)
     node = GestureController()
+    
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass
+    except SystemExit:
+        pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
+if __name__ == '__main__':
+    main()
